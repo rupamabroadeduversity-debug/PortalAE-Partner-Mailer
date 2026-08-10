@@ -33,3 +33,4 @@ npm run check
 - The tool accepts close column names such as `Company Name`, `Company`, `Partners Email`, or `Email`.
 - Set `SAVE_TO_SENT=true` only if IMAP settings are configured.
 # partner-inactive-10day
+# partner-inactive-10day
