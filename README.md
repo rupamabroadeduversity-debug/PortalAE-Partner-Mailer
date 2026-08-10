@@ -34,3 +34,4 @@ npm run check
 - Set `SAVE_TO_SENT=true` only if IMAP settings are configured.
 # partner-inactive-10day
 # partner-inactive-10day
+# partner-inactive-10day
