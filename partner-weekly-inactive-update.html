@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PortalAE Partner Activity Mailer</title>
+<link rel="stylesheet" href="assets/styles.css">
+<script src="assets/app.js" defer></script>
+</head>
+<body>
+<main class="app">
+  <section class="hero">
+    <div>
+      <h1>PortalAE Partner Activity Mailer</h1>
+      <p>Review inactive partners, preview each reminder, and send safely through the configured Hostinger mailbox.</p>
+    </div>
+    <div class="hero-actions">
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode">
+        <span class="theme-toggle-track"><span class="theme-toggle-thumb"></span></span>
+        <span id="themeLabel">Light</span>
+      </button>
+      <div class="hero-status" id="heroStatus">No sheet uploaded</div>
+    </div>
+  </section>
+
+  <section class="workspace">
+    <aside class="panel controls">
+      <div class="section-title">
+        <h2>Partner Sheet</h2>
+        <span class="badge" id="partnerCount">0 partners</span>
+      </div>
+
+      <div class="upload-box">
+        <label class="btn" for="sheetInput">Upload Sheet</label>
+        <div class="file-name" id="fileName">No file selected</div>
+        <a class="btn sample-btn" href="10-Days-Inactive-Partners_mail_examples.xlsx" download>Download Sample Format</a>
+        <input id="sheetInput" type="file" accept=".xlsx,.xls,.csv">
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="inactiveDays">Inactive Days</label>
+          <input id="inactiveDays" type="number" min="1" value="10">
+        </div>
+        <input id="subjectInput" type="hidden" value="PortalAE Weekly Activity Reminder - Inactive for 10 Days">
+        <input id="portalUrl" type="hidden" value="https://www.portalae.com">
+        <select id="companyColumn" class="hidden" disabled></select>
+        <select id="emailColumn" class="hidden" disabled></select>
+      </div>
+
+      <div class="action-stack">
+        <button class="btn success" id="sendSelectedBtn" disabled>Send Selected Safely</button>
+        <div class="partner-nav">
+          <button class="btn ghost" id="prevPartnerBtn" disabled>Previous</button>
+          <span id="partnerPosition">0 of 0</span>
+          <button class="btn ghost" id="nextPartnerBtn" disabled>Next</button>
+        </div>
+      </div>
+
+      <p class="note" id="sendPaceNote">Mail delivery uses the configured SMTP account. Selected mails are sent one by one with a safe delay.</p>
+      <div class="status" id="statusText"></div>
+
+      <div class="partner-panel">
+        <div class="section-title">
+          <h2>Select Partners</h2>
+          <button class="btn ghost" id="selectAllBtn" disabled>Select All</button>
+        </div>
+        <div class="partner-tools">
+          <input id="searchInput" placeholder="Search company or email" disabled>
+          <button class="btn ghost" id="clearSearchBtn" disabled>Clear</button>
+        </div>
+        <div class="partner-list" id="partnerList">
+          <div class="empty">
+            <div>
+              <strong>Upload the reference sheet</strong>
+              <span>Partner pages will appear here after import.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <section class="panel preview-shell">
+      <div class="preview-top">
+        <div class="preview-title">
+          <h2>Email Preview</h2>
+          <p id="previewHint">Each selected partner gets a separate generated mail page.</p>
+        </div>
+        <div class="page-tabs" id="pageTabs"></div>
+      </div>
+
+      <div class="preview-frame" id="previewFrame">
+        <div class="empty">
+          <div>
+            <strong>No partner selected</strong>
+            <span>Upload the Excel sheet, then select one or more partners.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </section>
+</main>
+</body>
+</html>
+
