@@ -18,11 +18,22 @@ let imapFlowModule;
 let nextSendAt = 0;
 
 app.use(express.json({ limit: "5mb" }));
-app.use(express.static(__dirname, {
+// Only these files are public; server code, node_modules and config stay private.
+// "no-cache" makes browsers revalidate, so updated app.js / styles.css load
+// immediately instead of a stale cached copy.
+const sampleSheet = "10-Days-Inactive-Partners_mail_examples.xlsx";
+const noCache = (res) => res.setHeader("Cache-Control", "no-cache");
+const sendPublicFile = (file) => (req, res) => {
+  noCache(res);
+  res.sendFile(path.join(__dirname, file));
+};
+
+app.get("/", (req, res) => res.redirect(`/${appPage}`));
+app.get(`/${appPage}`, sendPublicFile(appPage));
+app.get(`/${sampleSheet}`, sendPublicFile(sampleSheet));
+app.use("/assets", express.static(path.join(__dirname, "assets"), {
   etag: true,
-  cacheControl: false,
-  maxAge: 0,
-  extensions: ["html"]
+  setHeaders: noCache
 }));
 
 app.get("/api/health", (req, res) => {
@@ -30,7 +41,8 @@ app.get("/api/health", (req, res) => {
     ok: true,
     service: "portalae-inactive-partner-mailer",
     maxRecipients,
-    sendGapMs
+    sendGapMs,
+    templates: Object.keys(MAIL_TEMPLATES)
   });
 });
 
@@ -139,6 +151,34 @@ async function saveToSentFolder(mailOptions) {
   }
 }
 
+const brandDir = path.join(__dirname, "assets", "brand");
+
+// Server-side allowlist of mail templates. The client chooses a template by key;
+// the server alone decides the sender and which inline images get attached.
+const MAIL_TEMPLATES = {
+  inactive: {
+    from: () => process.env.MAIL_FROM || requiredEnv("SMTP_USER"),
+    attachments: []
+  },
+  mou: {
+    from: () => process.env.MOU_MAIL_FROM || process.env.MAIL_FROM || requiredEnv("SMTP_USER"),
+    attachments: [
+      { filename: "ae-global-logo.jpg", cid: "ae-global-logo" },
+      { filename: "british-council.png", cid: "british-council" },
+      { filename: "icef-badge.jpg", cid: "icef-badge" }
+    ]
+  }
+};
+
+function templateAttachments(template) {
+  return template.attachments.map((attachment) => ({
+    filename: attachment.filename,
+    path: path.join(brandDir, attachment.filename),
+    cid: attachment.cid,
+    contentDisposition: "inline"
+  }));
+}
+
 function normalizeRecipient(recipient) {
   return {
     company: String(recipient.company || "").trim(),
@@ -149,7 +189,14 @@ function normalizeRecipient(recipient) {
   };
 }
 
-app.post("/api/send-inactive-reminders", async (req, res) => {
+async function sendMailHandler(req, res) {
+  const templateKey = String(req.body?.template || "inactive").trim().toLowerCase();
+  const template = Object.hasOwn(MAIL_TEMPLATES, templateKey) ? MAIL_TEMPLATES[templateKey] : null;
+
+  if (!template) {
+    return res.status(400).json({ error: `Unknown mail template "${templateKey}".` });
+  }
+
   const recipients = Array.isArray(req.body?.recipients)
     ? req.body.recipients.map(normalizeRecipient)
     : [];
@@ -179,11 +226,12 @@ app.post("/api/send-inactive-reminders", async (req, res) => {
     for (const recipient of recipients) {
       const throttledMs = await waitForSendSlot();
       const mailOptions = {
-        from: process.env.MAIL_FROM || requiredEnv("SMTP_USER"),
+        from: template.from(),
         to: recipient.to,
         subject: recipient.subject,
         html: recipient.html,
         text: recipient.text,
+        attachments: templateAttachments(template),
         messageId: buildMessageId()
       };
 
@@ -219,7 +267,11 @@ app.post("/api/send-inactive-reminders", async (req, res) => {
   } catch (error) {
     return res.status(500).json({ error: error.message || "Email could not be sent." });
   }
-});
+}
+
+app.post("/api/send-mails", sendMailHandler);
+// Kept for backward compatibility with older clients.
+app.post("/api/send-inactive-reminders", sendMailHandler);
 
 app.listen(port, () => {
   console.log(`PortalAE inactive partner mailer running at http://localhost:${port}`);

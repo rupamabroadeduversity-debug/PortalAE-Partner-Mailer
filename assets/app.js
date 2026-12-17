@@ -1,9 +1,21 @@
-const DEFAULT_PARTNERS = [];
+const TEMPLATE_KEYS = ["inactive", "mou"];
+const TEMPLATE_STORAGE_KEY = "portalae-mail-template";
+const PORTAL_URL = "https://www.portalae.com";
+const MOU_URL = "https://mou.aeglobal.study";
+const SAMPLE_PARTNER = { id: "sample", company: "{Partner Name}", email: "" };
 const state = {
-  rows: DEFAULT_PARTNERS,
-  columns: [],
+  // Recipients come from two sources: the uploaded sheet (replaced on every
+  // import) and manual entries (kept until removed). `partners` is the merge.
+  sheetPartners: [],
+  manualPartners: [],
   partners: [],
+  importSeq: 0,
+  manualSeq: 0,
+  source: "sheet",
   selected: new Set(),
+  // Delivery status is tracked per mail type, so sending one type never
+  // marks partners as "sent" for the other.
+  deliveryByTemplate: Object.fromEntries(TEMPLATE_KEYS.map((key) => [key, new Map()])),
   delivery: new Map(),
   activeIndex: 0,
   search: "",
@@ -21,14 +33,19 @@ const els = {
   fileName: document.getElementById("fileName"),
   partnerCount: document.getElementById("partnerCount"),
   heroStatus: document.getElementById("heroStatus"),
-  companyColumn: document.getElementById("companyColumn"),
-  emailColumn: document.getElementById("emailColumn"),
-  subjectInput: document.getElementById("subjectInput"),
+  sourceTabs: document.querySelectorAll(".source-tab"),
+  sheetPane: document.getElementById("sheetPane"),
+  manualPane: document.getElementById("manualPane"),
+  manualName: document.getElementById("manualName"),
+  manualEmail: document.getElementById("manualEmail"),
+  addManualBtn: document.getElementById("addManualBtn"),
+  templateInputs: document.querySelectorAll("input[name='template']"),
+  dropzone: document.getElementById("dropzone"),
+  subjectPreview: document.getElementById("subjectPreview"),
+  inactiveDaysField: document.getElementById("inactiveDaysField"),
   inactiveDays: document.getElementById("inactiveDays"),
-  portalUrl: document.getElementById("portalUrl"),
   partnerList: document.getElementById("partnerList"),
   searchInput: document.getElementById("searchInput"),
-  clearSearchBtn: document.getElementById("clearSearchBtn"),
   selectAllBtn: document.getElementById("selectAllBtn"),
   sendSelectedBtn: document.getElementById("sendSelectedBtn"),
   sendPaceNote: document.getElementById("sendPaceNote"),
@@ -38,7 +55,6 @@ const els = {
   nextPartnerBtn: document.getElementById("nextPartnerBtn"),
   partnerPosition: document.getElementById("partnerPosition"),
   statusText: document.getElementById("statusText"),
-  pageTabs: document.getElementById("pageTabs"),
   previewFrame: document.getElementById("previewFrame"),
   previewHint: document.getElementById("previewHint")
 };
@@ -112,10 +128,6 @@ function setStatus(message, type = "success") {
   els.statusText.classList.toggle("error", type === "error");
 }
 
-function resetDeliveryStatus() {
-  state.delivery = new Map(state.partners.map((partner) => [partner.id, "pending"]));
-}
-
 function setDeliveryStatus(partnerId, status) {
   state.delivery.set(partnerId, status);
   renderPartnerList();
@@ -166,6 +178,7 @@ async function loadSendConfig() {
   els.sendPaceNote.textContent = sendConfig.sendGapMs
     ? `Hostinger-safe delivery: selected mails are sent one by one with about ${formatSeconds(sendConfig.sendGapMs)} between sends.`
     : "Mail delivery uses the configured SMTP account. Selected mails are sent one by one.";
+  els.sendSelectedBtn.title = els.sendPaceNote.textContent;
 }
 
 function loadScript(src) {
@@ -199,29 +212,114 @@ async function getXlsx() {
   return window.XLSX;
 }
 
+function currentTemplateKey() {
+  const value = document.querySelector("input[name='template']:checked")?.value;
+  return TEMPLATE_KEYS.includes(value) ? value : "inactive";
+}
+
+function currentTemplate() {
+  return TEMPLATES[currentTemplateKey()];
+}
+
 function getSettings() {
+  const inactiveDays = Math.max(1, Number(els.inactiveDays.value || 10));
   return {
-    subject: els.subjectInput.value.trim() || "PortalAE Weekly Activity Reminder - Inactive for 10 Days",
-    inactiveDays: Math.max(1, Number(els.inactiveDays.value || 10)),
-    portalUrl: els.portalUrl.value.trim() || "https://www.portalae.com"
+    inactiveDays,
+    portalUrl: PORTAL_URL,
+    mouUrl: MOU_URL
   };
 }
 
-function readPartnersFromRows() {
-  const companyKey = els.companyColumn.value;
-  const emailKey = els.emailColumn.value;
+function currentSubject() {
+  return currentTemplate().subject(getSettings());
+}
 
-  state.partners = state.rows
+function rebuildPartners() {
+  state.partners = [...state.manualPartners, ...state.sheetPartners];
+  const ids = new Set(state.partners.map((partner) => partner.id));
+  state.selected = new Set([...state.selected].filter((id) => ids.has(id)));
+}
+
+function emailKey(email) {
+  return String(email || "").trim().toLowerCase();
+}
+
+// Ids are unique per import / manual entry, so a re-imported sheet never
+// inherits "sent" status from an earlier import.
+function partnersFromRows(rows, keys) {
+  state.importSeq += 1;
+  return rows
     .map((row, index) => ({
-      id: `${index}-${String(row[emailKey] || "").trim()}`,
-      company: String(row[companyKey] || "").trim(),
-      email: String(row[emailKey] || "").trim()
+      id: `s${state.importSeq}-${index}`,
+      source: "sheet",
+      company: String(row[keys.company] || "").trim(),
+      email: String(row[keys.email] || "").trim()
     }))
     .filter((partner) => partner.company && partner.email);
+}
 
-  state.selected = new Set(state.partners.map((partner) => partner.id));
-  state.activeIndex = 0;
-  resetDeliveryStatus();
+function addManualPartner(event) {
+  event?.preventDefault();
+  if (state.isSending) return;
+
+  const company = els.manualName.value.trim().replace(/\s+/g, " ");
+  const email = els.manualEmail.value.trim();
+
+  if (!company) {
+    setStatus("Enter the partner name.", "error");
+    els.manualName.focus();
+    return;
+  }
+
+  if (!isValidEmail(email)) {
+    setStatus("Enter a valid partner email address.", "error");
+    els.manualEmail.focus();
+    return;
+  }
+
+  const duplicate = state.partners.find((partner) => emailKey(partner.email) === emailKey(email));
+  if (duplicate) {
+    setStatus(`${email} is already in the list (${duplicate.company}).`, "error");
+    els.manualEmail.focus();
+    return;
+  }
+
+  state.manualSeq += 1;
+  const partner = { id: `m${state.manualSeq}`, source: "manual", company, email };
+  state.manualPartners.push(partner);
+  rebuildPartners();
+  state.selected.add(partner.id);
+  state.activeIndex = selectedPartners().findIndex((item) => item.id === partner.id);
+
+  els.manualName.value = "";
+  els.manualEmail.value = "";
+  els.manualName.focus();
+  setStatus(`Added ${company}.`);
+  render();
+}
+
+function removeManualPartner(id) {
+  if (state.isSending) return;
+  const partner = state.manualPartners.find((item) => item.id === id);
+  if (!partner) return;
+  state.manualPartners = state.manualPartners.filter((item) => item.id !== id);
+  state.selected.delete(id);
+  rebuildPartners();
+  setStatus(`Removed ${partner.company}.`);
+  render();
+}
+
+function setSource(source) {
+  state.source = source === "manual" ? "manual" : "sheet";
+  els.sourceTabs.forEach((tab) => {
+    const active = tab.dataset.source === state.source;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  });
+  els.sheetPane.classList.toggle("hidden", state.source !== "sheet");
+  els.manualPane.classList.toggle("hidden", state.source !== "manual");
+  if (state.source === "manual") els.manualName.focus();
+  renderPreview();
 }
 
 function selectedPartners() {
@@ -246,26 +344,30 @@ function renderControls() {
   }
 
   els.partnerCount.textContent = `${state.partners.length} partner${state.partners.length === 1 ? "" : "s"}`;
-  els.heroStatus.textContent = hasPartners ? `${selected.length} selected for mail` : "No sheet uploaded";
+  els.heroStatus.textContent = hasPartners ? `${selected.length} selected for mail` : "No recipients";
   els.searchInput.disabled = !hasPartners;
-  els.clearSearchBtn.disabled = !hasPartners;
   els.selectAllBtn.disabled = !hasPartners;
-  els.selectAllBtn.textContent = selected.length === state.partners.length ? "Clear All" : "Select All";
+  els.selectAllBtn.textContent = hasPartners && selected.length === state.partners.length ? "Clear all" : "Select all";
   els.sendSelectedBtn.disabled = selected.length === 0;
+  if (!state.isSending) {
+    els.sendSelectedBtn.textContent = selected.length > 1 ? `Send ${selected.length} Selected Safely` : "Send Selected Safely";
+  }
   els.prevPartnerBtn.disabled = selected.length < 2 || state.activeIndex <= 0;
   els.nextPartnerBtn.disabled = selected.length < 2 || state.activeIndex >= selected.length - 1;
   els.partnerPosition.textContent = selected.length ? `${state.activeIndex + 1} of ${selected.length}` : "0 of 0";
-  els.previewHint.textContent = selected.length
-    ? `Reviewing ${state.activeIndex + 1} of ${selected.length}: ${selected[state.activeIndex].company}`
-    : "Each selected partner gets a separate generated mail page.";
 }
 
 function setSendingState(isSending) {
   state.isSending = isSending;
   els.sheetInput.disabled = isSending;
+  els.manualName.disabled = isSending;
+  els.manualEmail.disabled = isSending;
+  els.addManualBtn.disabled = isSending;
+  els.templateInputs.forEach((input) => { input.disabled = isSending; });
+  els.dropzone.classList.toggle("disabled", isSending);
   els.inactiveDays.disabled = isSending;
   els.searchInput.disabled = isSending || !state.partners.length;
-  els.clearSearchBtn.disabled = isSending || !state.partners.length;
+  els.partnerList.classList.toggle("is-sending", isSending);
   els.selectAllBtn.disabled = isSending || !state.partners.length;
   els.prevPartnerBtn.disabled = isSending || selectedPartners().length < 2 || state.activeIndex <= 0;
   els.nextPartnerBtn.disabled = isSending || selectedPartners().length < 2 || state.activeIndex >= selectedPartners().length - 1;
@@ -277,7 +379,7 @@ function renderPartnerList() {
   const partners = filteredPartners();
 
   if (!state.partners.length) {
-    els.partnerList.innerHTML = `<div class="empty"><div><strong>Upload the reference sheet</strong><span>Partner pages will appear here after import.</span></div></div>`;
+    els.partnerList.innerHTML = `<div class="empty"><div><strong>No recipients yet</strong><span>Upload a sheet or add a partner manually.</span></div></div>`;
     return;
   }
 
@@ -286,31 +388,37 @@ function renderPartnerList() {
     return;
   }
 
-  els.partnerList.innerHTML = partners.map((partner) => `
-    ${(() => {
-      const meta = deliveryMeta(state.delivery.get(partner.id));
-      return `
-    <label class="partner-row">
-      <input type="checkbox" data-id="${escapeHtml(partner.id)}" ${state.selected.has(partner.id) ? "checked" : ""}>
-      <span>
-        <span class="partner-name">${escapeHtml(partner.company)}</span>
+  els.partnerList.innerHTML = partners.map((partner) => {
+    const meta = deliveryMeta(state.delivery.get(partner.id));
+    const isManual = partner.source === "manual";
+    return `
+    <div class="partner-row${isManual ? " manual" : ""}">
+      <input type="checkbox" id="pick-${escapeHtml(partner.id)}" data-id="${escapeHtml(partner.id)}" ${state.selected.has(partner.id) ? "checked" : ""}>
+      <label for="pick-${escapeHtml(partner.id)}">
+        <span class="partner-name">${escapeHtml(partner.company)}${isManual ? `<span class="source-tag">Manual</span>` : ""}</span>
         <span class="partner-mail">${escapeHtml(partner.email)}</span>
+      </label>
+      <span class="row-end">
+        <span class="delivery-status ${meta.className}" title="${meta.label}" aria-label="${meta.label}"></span>
+        ${isManual ? `<button class="remove-btn" type="button" data-remove="${escapeHtml(partner.id)}" title="Remove ${escapeHtml(partner.company)}" aria-label="Remove ${escapeHtml(partner.company)}" ${state.isSending ? "disabled" : ""}>&times;</button>` : ""}
       </span>
-      <span class="delivery-status ${meta.className}" title="${meta.label}" aria-label="${meta.label}">${meta.symbol}</span>
-    </label>
-      `;
-    })()}
-  `).join("");
-
-  els.partnerList.querySelectorAll("input[type='checkbox']").forEach((input) => {
-    input.addEventListener("change", () => {
-      if (input.checked) state.selected.add(input.dataset.id);
-      else state.selected.delete(input.dataset.id);
-      state.activeIndex = Math.min(state.activeIndex, Math.max(0, selectedPartners().length - 1));
-      render();
-    });
-  });
+    </div>`;
+  }).join("");
 }
+
+// One delegated listener survives the frequent list re-renders.
+els.partnerList.addEventListener("change", (event) => {
+  const input = event.target.closest("input[type='checkbox'][data-id]");
+  if (!input) return;
+  if (input.checked) state.selected.add(input.dataset.id);
+  else state.selected.delete(input.dataset.id);
+  state.activeIndex = Math.min(state.activeIndex, Math.max(0, selectedPartners().length - 1));
+  render();
+});
+els.partnerList.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-remove]");
+  if (button) removeManualPartner(button.dataset.remove);
+});
 
 function plainTextEmail(partner) {
   const { inactiveDays, portalUrl } = getSettings();
@@ -421,50 +529,219 @@ body{margin:0;padding:24px 12px;background:#f8fafc;font-family:Arial,Helvetica,s
 </html>`;
 }
 
-function renderTabs() {
-  const selected = selectedPartners();
-  if (!selected.length) {
-    els.pageTabs.innerHTML = "";
-    return;
-  }
+const MOU_BRAND_IMAGES = {
+  aeGlobal: { file: "ae-global-logo.jpg", cid: "ae-global-logo", alt: "AE Global Group", width: 72, height: 72 },
+  britishCouncil: { file: "british-council.png", cid: "british-council", alt: "British Council", width: 96, height: 46 },
+  icef: { file: "icef-badge.jpg", cid: "icef-badge", alt: "ICEF Accredited Agency #7314", width: 64, height: 72 }
+};
 
-  state.activeIndex = Math.min(state.activeIndex, selected.length - 1);
-  els.pageTabs.innerHTML = `<span class="page-tab active">${escapeHtml(selected[state.activeIndex].company)}</span>`;
+const MOU_COMPANY = {
+  name: "VEDVYOM OVERSEAS SOLUTIONS PRIVATE LIMITED",
+  indiaAddress: "1st Floor, 16th, Suite No. 201E, Diamond Heritage Building, Strand Road, BBD Bagh, Kolkata, West Bengal, 700001",
+  indiaPhone: "033 45198322",
+  indiaPhoneTel: "+913345198322",
+  chicago: "4229 N Ashland Ave, Chicago, IL 60613",
+  chicagoMap: "https://www.google.com/maps/search/4229+N+Ashland+Ave,+Chicago,+IL+60613",
+  california: "1228 Hibiscus Way, Livermore, CA 94551",
+  californiaMap: "https://www.google.com/maps/search/1228+Hibiscus+Way,+Livermore,+CA+94551",
+  gstin: "19AAJCV4964A1Z4",
+  cin: "U85499WB2023PTC263272",
+  iec: "AAJCV4964A"
+};
+
+// In the preview, images load from the app; in the sent mail they are inline
+// CID attachments added by the server, so they show without remote image loading.
+function mouImage(key, forSend, scale = 1) {
+  const image = MOU_BRAND_IMAGES[key];
+  const src = forSend ? `cid:${image.cid}` : `assets/brand/${image.file}`;
+  const width = Math.round(image.width * scale);
+  const height = Math.round(image.height * scale);
+  return `<img src="${src}" alt="${image.alt}" width="${width}" height="${height}" style="display:block;border:0;outline:none;text-decoration:none;width:${width}px;height:${height}px;">`;
+}
+
+function mouPlainTextEmail(partner) {
+  const { mouUrl } = getSettings();
+  return [
+    `Dear ${partner.company},`,
+    "",
+    "Greetings from AE Global Group!",
+    "",
+    `We would like to bring to your attention that your Memorandum of Understanding (MOU) is still pending completion and submission. Please visit this link: ${mouUrl}`,
+    "",
+    "As part of our partnership formalities, we kindly request you to complete and submit the MOU within 7 days of receiving this email to ensure compliance with our partnership requirements and the smooth continuation of our professional association.",
+    "",
+    "We request you to treat this matter as a priority and complete the necessary formalities within the stipulated timeframe.",
+    "",
+    "IMPORTANT: Please note that if the MOU is not completed and submitted within 7 days of receiving this email, your partner account will be blocked.",
+    "",
+    "Should you require any assistance or clarification regarding the MOU submission process, please feel free to contact our team.",
+    "",
+    "We appreciate your cooperation and look forward to your continued partnership.",
+    "",
+    "Best regards,",
+    "AE Global Group",
+    "",
+    MOU_COMPANY.name,
+    `Address: ${MOU_COMPANY.indiaAddress}, ${MOU_COMPANY.indiaPhone}`,
+    `Chicago, USA: ${MOU_COMPANY.chicago}`,
+    `California, USA: ${MOU_COMPANY.california}`,
+    `GSTIN - ${MOU_COMPANY.gstin}`,
+    `CIN - ${MOU_COMPANY.cin}`,
+    `IEC - ${MOU_COMPANY.iec}`
+  ].join("\n");
+}
+
+function mouEmailHtml(partner, asDocument = false) {
+  const { mouUrl } = getSettings();
+  const company = escapeHtml(partner.company);
+  const link = escapeHtml(mouUrl);
+  const linkLabel = escapeHtml(mouUrl.replace(/^https?:\/\//, ""));
+  const navy = "#1E2A5E";
+  const teal = "#17807A";
+  const text = "color:#334155;font-size:15px;line-height:24px;margin:0 0 18px;";
+  const footerLine = "margin:0;color:#334155;font-size:12px;line-height:19px;";
+  const footerLink = `color:${teal};text-decoration:underline;`;
+
+  const content = `
+<div class="email-card" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #E2E8F0;border-radius:12px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
+    <tr>
+      <td style="height:6px;line-height:6px;font-size:0;background:${teal};">&nbsp;</td>
+    </tr>
+    <tr>
+      <td align="center" style="padding:24px 24px 18px;background:#ffffff;border-bottom:1px solid #E2E8F0;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td align="center">${mouImage("aeGlobal", asDocument)}</td></tr></table>
+        <div style="margin:14px 0 0;color:${navy};font-size:20px;line-height:28px;font-weight:700;">MOU Submission Reminder</div>
+        <div style="display:inline-block;margin-top:12px;border:1px solid #FDBA74;border-radius:999px;padding:6px 14px;background:#FFF7ED;color:#C2410C;font-size:13px;line-height:18px;font-weight:700;">Action Required Within 7 Days</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:28px 28px 8px;">
+        <p style="${text}color:#1E293B;">Dear ${company},</p>
+        <p style="${text}color:#1E293B;font-weight:700;">Greetings from AE Global Group!</p>
+        <p style="${text}">We would like to bring to your attention that your Memorandum of Understanding (MOU) is still pending completion and submission. Please visit this link <a href="${link}" style="color:${teal};font-weight:700;text-decoration:underline;">${linkLabel}</a>.</p>
+        <p style="${text}">As part of our partnership formalities, we kindly request you to complete and submit the MOU <strong style="color:#1E293B;">within 7 days of receiving this email</strong> to ensure compliance with our partnership requirements and the smooth continuation of our professional association.</p>
+
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px;border-collapse:separate;background:#FEF2F2;border-left:4px solid #DC2626;border-radius:8px;">
+          <tr>
+            <td style="padding:16px 18px;font-size:14px;line-height:22px;">
+              <div style="margin:0 0 6px;color:#991B1B;font-size:15px;line-height:22px;font-weight:700;">&#9888; Important Notice</div>
+              <div style="margin:0 0 8px;color:#7F1D1D;">We request you to treat this matter as a priority and complete the necessary formalities within the stipulated timeframe.</div>
+              <div style="margin:0;color:#991B1B;font-weight:700;">Please note that if the MOU is not completed and submitted within 7 days of receiving this email, your partner account will be blocked.</div>
+            </td>
+          </tr>
+        </table>
+
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px;">
+          <tr>
+            <td align="center">
+              <a href="${link}" style="display:inline-block;padding:14px 32px;background:${navy};border-radius:8px;color:#ffffff;font-size:15px;line-height:20px;font-weight:700;text-decoration:none;">Complete Your MOU &rarr;</a>
+              <p style="margin:12px 0 0;color:#64748B;font-size:12px;line-height:18px;">If the button does not work, open: <a href="${link}" style="color:${teal};text-decoration:none;word-break:break-all;">${link}</a></p>
+            </td>
+          </tr>
+        </table>
+
+        <p style="${text}">Should you require any assistance or clarification regarding the MOU submission process, please feel free to contact our team.</p>
+        <p style="${text}">We appreciate your cooperation and look forward to your continued partnership.</p>
+        <p style="margin:0 0 4px;color:#334155;font-size:15px;line-height:24px;">Best regards,</p>
+        <p style="margin:0 0 24px;color:#1E293B;font-size:15px;line-height:24px;font-weight:700;">AE Global Group</p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:20px 28px 26px;background:#F8FAFC;border-top:1px solid #E2E8F0;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px;">
+          <tr>
+            <td valign="middle" style="padding:0 16px 0 0;">${mouImage("aeGlobal", asDocument, 56 / 72)}</td>
+            <td valign="middle" style="padding:0 16px 0 0;">${mouImage("britishCouncil", asDocument)}</td>
+            <td valign="middle">${mouImage("icef", asDocument)}</td>
+          </tr>
+        </table>
+        <p style="${footerLine}font-weight:700;color:${navy};">${MOU_COMPANY.name}</p>
+        <p style="${footerLine}">Address: ${MOU_COMPANY.indiaAddress}, <a href="tel:${MOU_COMPANY.indiaPhoneTel}" style="color:#334155;text-decoration:none;">${MOU_COMPANY.indiaPhone}</a></p>
+        <p style="${footerLine}margin-top:6px;font-weight:700;">Chicago, USA</p>
+        <p style="${footerLine}"><a href="${MOU_COMPANY.chicagoMap}" style="${footerLink}">${MOU_COMPANY.chicago}</a></p>
+        <p style="${footerLine}margin-top:6px;font-weight:700;">California, USA</p>
+        <p style="${footerLine}"><a href="${MOU_COMPANY.californiaMap}" style="${footerLink}">${MOU_COMPANY.california}</a></p>
+        <p style="${footerLine}margin-top:10px;color:#64748B;">GSTIN - ${MOU_COMPANY.gstin} &nbsp;|&nbsp; CIN - ${MOU_COMPANY.cin} &nbsp;|&nbsp; IEC - ${MOU_COMPANY.iec}</p>
+      </td>
+    </tr>
+  </table>
+</div>`;
+
+  if (!asDocument) return content;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${company} - Pending MOU Submission</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#F1F5F9;">${content}</body>
+</html>`;
+}
+
+const TEMPLATES = {
+  inactive: {
+    label: "10-Day Inactive Reminder",
+    subject: ({ inactiveDays }) => `PortalAE Weekly Activity Reminder - Inactive for ${inactiveDays} Days`,
+    html: emailHtml,
+    text: plainTextEmail,
+    usesInactiveDays: true
+  },
+  mou: {
+    label: "MOU Submission Reminder",
+    subject: () => "Important Reminder: Pending MOU Submission – Action Required Within 7 Days",
+    html: mouEmailHtml,
+    text: mouPlainTextEmail,
+    usesInactiveDays: false
+  }
+};
+
+function renderTemplateControls() {
+  const template = currentTemplate();
+  els.inactiveDaysField.classList.toggle("hidden", !template.usesInactiveDays);
+  els.subjectPreview.textContent = currentSubject();
+}
+
+// With nothing selected, show a sample so the mail can always be reviewed.
+// In manual mode the sample follows the name being typed.
+function previewPartner() {
+  const selected = selectedPartners();
+  if (selected.length) {
+    state.activeIndex = Math.min(state.activeIndex, selected.length - 1);
+    return { partner: selected[state.activeIndex], sample: false };
+  }
+  const typedName = state.source === "manual" ? els.manualName.value.trim() : "";
+  return {
+    partner: typedName ? { ...SAMPLE_PARTNER, company: typedName } : SAMPLE_PARTNER,
+    sample: true
+  };
 }
 
 function renderPreview() {
-  const selected = selectedPartners();
+  const { partner, sample } = previewPartner();
+  const scrollTop = els.previewFrame.scrollTop;
 
-  if (!selected.length) {
-    els.previewFrame.innerHTML = `<div class="empty"><div><strong>No partner selected</strong><span>Upload the Excel sheet, then select one or more partners.</span></div></div>`;
-    return;
-  }
-
-  els.previewFrame.innerHTML = emailHtml(selected[state.activeIndex]);
+  els.previewHint.textContent = sample
+    ? "Sample preview · add partners to review each mail"
+    : `To: ${partner.company} <${partner.email}>`;
+  els.previewFrame.innerHTML = currentTemplate().html(partner);
+  els.previewFrame.scrollTop = sample ? scrollTop : 0;
 }
 
 function render() {
+  renderTemplateControls();
   renderControls();
   renderPartnerList();
-  renderTabs();
   renderPreview();
 }
 
-function fillColumnSelects() {
-  const { company, email } = validateSheetColumns(state.columns);
-  const options = state.columns.map((column) => `<option value="${escapeHtml(column)}">${escapeHtml(column)}</option>`).join("");
-  els.companyColumn.innerHTML = options;
-  els.emailColumn.innerHTML = options;
-  els.companyColumn.value = company;
-  els.emailColumn.value = email;
-  els.companyColumn.disabled = false;
-  els.emailColumn.disabled = false;
-}
-
+// Parses into locals and only replaces the sheet recipients on success, so a
+// bad file never wipes the current list or manual entries.
 async function handleFileUpload(file) {
   if (!file) return;
   setStatus("Preparing sheet import...");
-  els.fileName.textContent = file.name;
 
   try {
     const XLSX = await getXlsx();
@@ -478,37 +755,35 @@ async function handleFileUpload(file) {
       throw new Error("The uploaded sheet is empty.");
     }
 
-    state.rows = rows;
-    state.columns = Object.keys(rows[0]);
-    const { email } = validateSheetColumns(state.columns);
-    const validEmailCount = countValidEmails(rows, email);
-
-    if (!validEmailCount) {
+    const keys = validateSheetColumns(Object.keys(rows[0]));
+    if (!countValidEmails(rows, keys.email)) {
       throw new Error("Wrong sheet format. The email column does not contain valid email addresses.");
     }
 
-    fillColumnSelects();
-    readPartnersFromRows();
-
-    const invalidEmails = state.partners.filter((partner) => !isValidEmail(partner.email)).length;
-    const imported = state.partners.length;
-
-    if (!imported) {
+    const imported = partnersFromRows(rows, keys);
+    if (!imported.length) {
       throw new Error("No partner rows were found. Please check the company and email columns.");
     }
 
+    const oldSheetIds = new Set(state.sheetPartners.map((partner) => partner.id));
+    state.selected = new Set([...state.selected].filter((id) => !oldSheetIds.has(id)));
+    state.sheetPartners = imported;
+    rebuildPartners();
+    imported.forEach((partner) => state.selected.add(partner.id));
+    state.activeIndex = 0;
+    els.fileName.textContent = file.name;
+
+    const invalidEmails = imported.filter((partner) => !isValidEmail(partner.email)).length;
     setStatus(invalidEmails
-      ? `Imported ${imported} partners. ${invalidEmails} email address${invalidEmails === 1 ? "" : "es"} should be checked.`
-      : `Imported ${imported} partners successfully.`
+      ? `Imported ${imported.length} partners. ${invalidEmails} email address${invalidEmails === 1 ? "" : "es"} should be checked.`
+      : `Imported ${imported.length} partners successfully.`,
+      invalidEmails ? "error" : "success"
     );
-    render();
   } catch (error) {
-    state.rows = [];
-    state.columns = [];
-    state.partners = [];
-    state.selected = new Set();
-    resetDeliveryStatus();
     setStatus(error.message || "Could not read the uploaded sheet.", "error");
+  } finally {
+    // Allow re-selecting the same file after fixing it.
+    els.sheetInput.value = "";
     render();
   }
 }
@@ -526,7 +801,6 @@ function moveActivePartner(direction) {
     selected.length - 1
   );
   renderControls();
-  renderTabs();
   renderPreview();
 }
 
@@ -549,11 +823,13 @@ async function sendSelectedMail() {
     return;
   }
 
-  const { subject } = getSettings();
+  const templateKey = currentTemplateKey();
+  const template = TEMPLATES[templateKey];
+  const subject = currentSubject();
   const queue = partners.filter((partner) => state.delivery.get(partner.id) !== "sent");
 
   if (!queue.length) {
-    setStatus("All selected partners are already marked as sent.");
+    setStatus(`All selected partners are already marked as sent for "${template.label}".`);
     return;
   }
 
@@ -562,19 +838,19 @@ async function sendSelectedMail() {
     company: partner.company,
     to: partner.email,
     subject,
-    html: emailHtml(partner, true),
-    text: plainTextEmail(partner)
+    html: template.html(partner, true),
+    text: template.text(partner)
   }));
 
   state.stopRequested = false;
   setSendingState(true);
   els.sendSelectedBtn.textContent = "Stop Sending";
-  setStatus(`Starting Hostinger-safe send: 1 of ${recipients.length}...`);
+  setStatus(`Starting Hostinger-safe send (${template.label}): 1 of ${recipients.length}...`);
 
+  let activeIndex = -1;
   try {
     const warnings = [];
     let sentCount = 0;
-    let activeIndex = -1;
     const queueIds = new Set(queue.map((partner) => partner.id));
     state.partners.forEach((partner) => {
       if (queueIds.has(partner.id)) {
@@ -596,7 +872,6 @@ async function sendSelectedMail() {
       const partner = queue[index];
       activeIndex = index;
       state.activeIndex = selectedPartners().findIndex((selectedPartner) => selectedPartner.id === partner.id);
-      renderTabs();
       renderPreview();
       renderControls();
       setSendingState(true);
@@ -604,10 +879,10 @@ async function sendSelectedMail() {
       setStatus(`Sending ${index + 1} of ${recipients.length}: ${recipient.company}...`);
 
       state.sendController = new AbortController();
-      const response = await fetch("/api/send-inactive-reminders", {
+      const response = await fetch("/api/send-mails", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ recipients: [recipient] }),
+        body: JSON.stringify({ template: templateKey, recipients: [recipient] }),
         signal: state.sendController.signal
       });
       state.sendController = null;
@@ -644,18 +919,19 @@ async function sendSelectedMail() {
     );
   } catch (error) {
     state.sendController = null;
-    const selected = selectedPartners();
-    const failedIndex = Math.max(0, state.activeIndex);
-    const failedPartner = selected[failedIndex];
+    // Use the send queue (not the whole selection) so partners that were
+    // already sent earlier are never re-marked as failed or stopped.
+    const failedIndex = Math.max(0, activeIndex);
+    const failedPartner = queue[failedIndex];
 
     if (state.stopRequested) {
-      selected.slice(failedIndex).forEach((partner) => setDeliveryStatus(partner.id, "stopped"));
-      setStatus(`Stopped before completing ${selected.length} selected mail${selected.length === 1 ? "" : "s"}.`, "error");
+      queue.slice(failedIndex).forEach((partner) => setDeliveryStatus(partner.id, "stopped"));
+      setStatus(`Stopped before completing ${queue.length} selected mail${queue.length === 1 ? "" : "s"}.`, "error");
     } else {
       if (failedPartner) {
         setDeliveryStatus(failedPartner.id, "failed");
       }
-      selected.slice(failedIndex + 1).forEach((partner) => setDeliveryStatus(partner.id, "stopped"));
+      queue.slice(failedIndex + 1).forEach((partner) => setDeliveryStatus(partner.id, "stopped"));
 
       const message = error.message === "Failed to fetch"
         ? "Backend connection failed. Keep npm start running, then try again."
@@ -665,31 +941,30 @@ async function sendSelectedMail() {
   } finally {
     state.stopRequested = false;
     state.sendController = null;
-    els.sendSelectedBtn.textContent = "Send Selected Safely";
-    renderControls();
     setSendingState(false);
+    renderControls();
+    renderPartnerList();
   }
 }
 
 els.sheetInput.addEventListener("change", (event) => handleFileUpload(event.target.files[0]));
-els.companyColumn.addEventListener("change", () => {
-  readPartnersFromRows();
-  setStatus("Company column updated.");
-  render();
+els.sourceTabs.forEach((tab) => {
+  tab.addEventListener("click", () => setSource(tab.dataset.source));
 });
-els.emailColumn.addEventListener("change", () => {
-  readPartnersFromRows();
-  setStatus("Email column updated.");
-  render();
+els.manualPane.addEventListener("submit", addManualPartner);
+els.manualName.addEventListener("input", () => {
+  if (!selectedPartners().length) renderPreview();
 });
 els.searchInput.addEventListener("input", () => {
   state.search = els.searchInput.value;
   renderPartnerList();
 });
-els.clearSearchBtn.addEventListener("click", () => {
-  state.search = "";
-  els.searchInput.value = "";
-  renderPartnerList();
+els.searchInput.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    state.search = "";
+    els.searchInput.value = "";
+    renderPartnerList();
+  }
 });
 els.selectAllBtn.addEventListener("click", () => {
   const allSelected = selectedPartners().length === state.partners.length;
@@ -704,16 +979,47 @@ els.themeToggle.addEventListener("click", () => {
   const currentTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   applyTheme(currentTheme === "dark" ? "light" : "dark");
 });
-els.previewFrame.addEventListener("wheel", (event) => {
+els.inactiveDays.addEventListener("input", () => {
+  renderTemplateControls();
+  renderPreview();
+});
+els.templateInputs.forEach((input) => input.addEventListener("change", () => {
+  const key = currentTemplateKey();
+  localStorage.setItem(TEMPLATE_STORAGE_KEY, key);
+  state.delivery = state.deliveryByTemplate[key];
+  setStatus(`Mail type: ${TEMPLATES[key].label}.`);
+  render();
+}));
+
+// Drag-and-drop for the sheet dropzone (click-to-browse works via the label).
+["dragenter", "dragover"].forEach((type) => els.dropzone.addEventListener(type, (event) => {
   event.preventDefault();
-}, { passive: false });
-[els.subjectInput, els.inactiveDays, els.portalUrl].forEach((input) => {
-  input.addEventListener("input", () => {
-    renderPreview();
-    renderTabs();
-  });
+  if (!state.isSending) els.dropzone.classList.add("dragging");
+}));
+["dragleave", "dragend"].forEach((type) => els.dropzone.addEventListener(type, () => {
+  els.dropzone.classList.remove("dragging");
+}));
+els.dropzone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  els.dropzone.classList.remove("dragging");
+  if (state.isSending) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
+    setStatus("Please drop an .xlsx, .xls or .csv file.", "error");
+    return;
+  }
+  handleFileUpload(file);
 });
 
+function initTemplate() {
+  const saved = localStorage.getItem(TEMPLATE_STORAGE_KEY);
+  const key = TEMPLATE_KEYS.includes(saved) ? saved : "inactive";
+  els.templateInputs.forEach((input) => { input.checked = input.value === key; });
+  state.delivery = state.deliveryByTemplate[currentTemplateKey()];
+}
+
 initTheme();
+initTemplate();
 loadSendConfig();
 render();

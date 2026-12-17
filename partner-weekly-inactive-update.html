@@ -3,103 +3,151 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PortalAE Partner Activity Mailer</title>
+<title>PortalAE Partner Mailer</title>
 <link rel="stylesheet" href="assets/styles.css">
 <script src="assets/app.js" defer></script>
 </head>
 <body>
-<main class="app">
-  <section class="hero">
-    <div>
-      <h1>PortalAE Partner Activity Mailer</h1>
-      <p>Review inactive partners, preview each reminder, and send safely through the configured Hostinger mailbox.</p>
+<header class="appbar">
+  <div class="appbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">P</span>
+      <div>
+        <h1>PortalAE Partner Mailer</h1>
+        <p>Send partner reminders safely from the configured mailbox</p>
+      </div>
     </div>
-    <div class="hero-actions">
+    <div class="appbar-actions">
+      <div class="hero-status" id="heroStatus">No recipients</div>
       <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode">
         <span class="theme-toggle-track"><span class="theme-toggle-thumb"></span></span>
         <span id="themeLabel">Light</span>
       </button>
-      <div class="hero-status" id="heroStatus">No sheet uploaded</div>
     </div>
-  </section>
+  </div>
+</header>
 
-  <section class="workspace">
-    <aside class="panel controls">
-      <div class="section-title">
-        <h2>Partner Sheet</h2>
-        <span class="badge" id="partnerCount">0 partners</span>
-      </div>
-
-      <div class="upload-box">
-        <label class="btn" for="sheetInput">Upload Sheet</label>
-        <div class="file-name" id="fileName">No file selected</div>
-        <a class="btn sample-btn" href="10-Days-Inactive-Partners_mail_examples.xlsx" download>Download Sample Format</a>
-        <input id="sheetInput" type="file" accept=".xlsx,.xls,.csv">
-      </div>
-
-      <div class="field-grid">
-        <div class="field">
-          <label for="inactiveDays">Inactive Days</label>
-          <input id="inactiveDays" type="number" min="1" value="10">
-        </div>
-        <input id="subjectInput" type="hidden" value="PortalAE Weekly Activity Reminder - Inactive for 10 Days">
-        <input id="portalUrl" type="hidden" value="https://www.portalae.com">
-        <select id="companyColumn" class="hidden" disabled></select>
-        <select id="emailColumn" class="hidden" disabled></select>
-      </div>
-
-      <div class="action-stack">
-        <button class="btn success" id="sendSelectedBtn" disabled>Send Selected Safely</button>
-        <div class="partner-nav">
-          <button class="btn ghost" id="prevPartnerBtn" disabled>Previous</button>
-          <span id="partnerPosition">0 of 0</span>
-          <button class="btn ghost" id="nextPartnerBtn" disabled>Next</button>
+<main class="layout">
+  <div class="column">
+    <section class="card" aria-labelledby="stepTypeTitle">
+      <div class="card-head">
+        <span class="step">1</span>
+        <div>
+          <h2 id="stepTypeTitle">Choose mail type</h2>
+          <p>Each type has its own template, subject and sender.</p>
         </div>
       </div>
 
-      <p class="note" id="sendPaceNote">Mail delivery uses the configured SMTP account. Selected mails are sent one by one with a safe delay.</p>
-      <div class="status" id="statusText"></div>
-
-      <div class="partner-panel">
-        <div class="section-title">
-          <h2>Select Partners</h2>
-          <button class="btn ghost" id="selectAllBtn" disabled>Select All</button>
-        </div>
-        <div class="partner-tools">
-          <input id="searchInput" placeholder="Search company or email" disabled>
-          <button class="btn ghost" id="clearSearchBtn" disabled>Clear</button>
-        </div>
-        <div class="partner-list" id="partnerList">
-          <div class="empty">
-            <div>
-              <strong>Upload the reference sheet</strong>
-              <span>Partner pages will appear here after import.</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </aside>
-
-    <section class="panel preview-shell">
-      <div class="preview-top">
-        <div class="preview-title">
-          <h2>Email Preview</h2>
-          <p id="previewHint">Each selected partner gets a separate generated mail page.</p>
-        </div>
-        <div class="page-tabs" id="pageTabs"></div>
+      <div class="type-options" role="radiogroup" aria-label="Mail type">
+        <label class="type-option">
+          <input type="radio" name="template" value="inactive" checked>
+          <span class="type-icon inactive" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </span>
+          <span class="type-text">
+            <strong>Inactive Reminder</strong>
+            <small>For partners with no portal activity for a set number of days.</small>
+          </span>
+        </label>
+        <label class="type-option">
+          <input type="radio" name="template" value="mou">
+          <span class="type-icon mou" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+          </span>
+          <span class="type-text">
+            <strong>MOU Submission Reminder</strong>
+            <small>Asks partners to complete their MOU within 7 days.</small>
+          </span>
+        </label>
       </div>
 
-      <div class="preview-frame" id="previewFrame">
-        <div class="empty">
-          <div>
-            <strong>No partner selected</strong>
-            <span>Upload the Excel sheet, then select one or more partners.</span>
-          </div>
+      <div class="field inline-field" id="inactiveDaysField">
+        <label for="inactiveDays">Inactive for</label>
+        <div class="input-suffix">
+          <input id="inactiveDays" type="number" min="1" max="365" value="10">
+          <span>days</span>
         </div>
       </div>
     </section>
+
+    <section class="card recipients-card" aria-labelledby="stepRecipientsTitle">
+      <div class="card-head">
+        <span class="step">2</span>
+        <div>
+          <h2 id="stepRecipientsTitle">Add recipients</h2>
+          <p>Upload a partner sheet or add partners one by one.</p>
+        </div>
+        <span class="badge" id="partnerCount">0 partners</span>
+      </div>
+
+      <div class="source-tabs" role="tablist" aria-label="Add recipients">
+        <button class="source-tab active" type="button" role="tab" aria-selected="true" data-source="sheet" id="sheetTab">Upload sheet</button>
+        <button class="source-tab" type="button" role="tab" aria-selected="false" data-source="manual" id="manualTab">Add manually</button>
+      </div>
+
+      <div class="source-pane" id="sheetPane" role="tabpanel" aria-labelledby="sheetTab">
+        <label class="dropzone" id="dropzone" for="sheetInput">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+          <span class="dropzone-title">Drop your sheet here or <u>browse</u></span>
+          <span class="dropzone-sub" id="fileName">.xlsx, .xls or .csv with partner name and email columns</span>
+        </label>
+        <input id="sheetInput" type="file" accept=".xlsx,.xls,.csv">
+        <a class="text-link" href="10-Days-Inactive-Partners_mail_examples.xlsx" download>Download sample format</a>
+      </div>
+
+      <form class="source-pane hidden" id="manualPane" role="tabpanel" aria-labelledby="manualTab" novalidate>
+        <div class="field">
+          <label for="manualName">Partner name</label>
+          <input id="manualName" type="text" placeholder="e.g. Sunrise Education Consultants" autocomplete="off" maxlength="200">
+        </div>
+        <div class="field">
+          <label for="manualEmail">Partner email</label>
+          <input id="manualEmail" type="email" placeholder="e.g. partner@company.com" autocomplete="off" maxlength="254">
+        </div>
+        <button class="btn" id="addManualBtn" type="submit">Add partner</button>
+        <p class="hint">The preview updates as you type the name.</p>
+      </form>
+
+      <div class="list-head">
+        <div class="search">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="searchInput" placeholder="Search partners" disabled aria-label="Search recipients">
+        </div>
+        <button class="btn ghost" id="selectAllBtn" type="button" disabled>Select all</button>
+      </div>
+
+      <div class="partner-list" id="partnerList"></div>
+    </section>
+  </div>
+
+  <section class="card review-card" aria-labelledby="stepReviewTitle">
+    <div class="review-bar">
+      <div class="review-title">
+        <h2 id="stepReviewTitle">Review &amp; send</h2>
+        <p id="previewHint">Sample preview</p>
+      </div>
+      <div class="review-actions">
+        <div class="partner-nav">
+          <button class="icon-btn" id="prevPartnerBtn" type="button" disabled aria-label="Previous partner">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <span id="partnerPosition">0 of 0</span>
+          <button class="icon-btn" id="nextPartnerBtn" type="button" disabled aria-label="Next partner">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+        <button class="btn success" id="sendSelectedBtn" type="button" disabled>Send Selected Safely</button>
+      </div>
+    </div>
+
+    <div class="review-meta">
+      <p class="subject-line"><span>Subject</span><strong id="subjectPreview"></strong></p>
+      <div class="status" id="statusText" role="status" aria-live="polite"></div>
+    </div>
+
+    <div class="preview-frame" id="previewFrame"></div>
+    <p class="sr-only" id="sendPaceNote">Selected mails are sent one by one with a safe delay.</p>
   </section>
 </main>
 </body>
 </html>
-
