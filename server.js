@@ -1,8 +1,9 @@
 import express from "express";
 import dotenv from "dotenv";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { BRAND_IMAGES } from "./lib/brand-images.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,29 +13,134 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 const maxRecipients = Number(process.env.MAX_RECIPIENTS_PER_REQUEST || 100);
 const sendGapMs = Math.max(0, Number(process.env.SEND_GAP_MS || 30000));
-const appPage = "partner-weekly-inactive-update.html";
+const isVercel = Boolean(process.env.VERCEL);
 let nodemailerModule;
 let imapFlowModule;
 let nextSendAt = 0;
 
+app.set("trust proxy", true);
+app.disable("x-powered-by");
 app.use(express.json({ limit: "5mb" }));
-// Only these files are public; server code, node_modules and config stay private.
-// "no-cache" makes browsers revalidate, so updated app.js / styles.css load
-// immediately instead of a stale cached copy.
-const sampleSheet = "10-Days-Inactive-Partners_mail_examples.xlsx";
-const noCache = (res) => res.setHeader("Cache-Control", "no-cache");
-const sendPublicFile = (file) => (req, res) => {
-  noCache(res);
-  res.sendFile(path.join(__dirname, file));
-};
 
-app.get("/", (req, res) => res.redirect(`/${appPage}`));
-app.get(`/${appPage}`, sendPublicFile(appPage));
-app.get(`/${sampleSheet}`, sendPublicFile(sampleSheet));
-app.use("/assets", express.static(path.join(__dirname, "assets"), {
+// Static files live in public/. On Vercel the CDN serves public/ directly and
+// this middleware is not used; locally it serves the same files.
+// "no-cache" makes browsers revalidate, so updates load immediately.
+app.use(express.static(path.join(__dirname, "public"), {
   etag: true,
-  setHeaders: noCache
+  setHeaders: (res) => res.setHeader("Cache-Control", "no-cache")
 }));
+// Old bookmark URL.
+app.get("/partner-weekly-inactive-update.html", (req, res) => res.redirect(301, "/"));
+
+/* ---------------- Authentication ----------------
+ * The send API can mail anyone from the company mailbox, so it must never be
+ * open. Access needs APP_PASSWORD; a successful login sets a signed, HttpOnly
+ * session cookie. Sessions are signed with a key derived from APP_PASSWORD,
+ * so changing the password signs everyone out. Without APP_PASSWORD the API
+ * refuses to send (fails closed).
+ */
+const SESSION_COOKIE = "pm_session";
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const loginFailures = new Map();
+
+function appPassword() {
+  return process.env.APP_PASSWORD || "";
+}
+
+function sessionKey() {
+  return createHash("sha256").update(`portalae-mailer-session:${appPassword()}`).digest();
+}
+
+function sign(value) {
+  return createHmac("sha256", sessionKey()).update(value).digest("base64url");
+}
+
+function safeEqual(a, b) {
+  const left = createHash("sha256").update(String(a)).digest();
+  const right = createHash("sha256").update(String(b)).digest();
+  return timingSafeEqual(left, right);
+}
+
+function readCookie(req, name) {
+  const header = req.headers.cookie || "";
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index > 0 && part.slice(0, index).trim() === name) {
+      return decodeURIComponent(part.slice(index + 1).trim());
+    }
+  }
+  return "";
+}
+
+function setSessionCookie(req, res, value, maxAgeMs) {
+  const secure = isVercel || req.secure ? "; Secure" : "";
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(maxAgeMs / 1000)}${secure}`
+  );
+}
+
+function isAuthenticated(req) {
+  if (!appPassword()) return false;
+  const [expires, signature] = readCookie(req, SESSION_COOKIE).split(".");
+  if (!expires || !signature || Number(expires) < Date.now()) return false;
+  return safeEqual(signature, sign(expires));
+}
+
+function requireAuth(req, res, next) {
+  if (!appPassword()) {
+    return res.status(503).json({ error: "Sending is disabled: APP_PASSWORD is not configured on the server." });
+  }
+  if (!isAuthenticated(req)) {
+    return res.status(401).json({ error: "Please sign in to send mail.", code: "auth_required" });
+  }
+  // JSON-only API + SameSite=Strict cookie blocks cross-site form posts.
+  if (!req.is("application/json")) {
+    return res.status(415).json({ error: "Requests must be JSON." });
+  }
+  return next();
+}
+
+app.get("/api/session", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ configured: Boolean(appPassword()), authenticated: isAuthenticated(req) });
+});
+
+app.post("/api/login", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!appPassword()) {
+    return res.status(503).json({ error: "Login is not configured. Set APP_PASSWORD on the server." });
+  }
+
+  // Best-effort brute-force limit (per server instance).
+  const ip = req.ip || "unknown";
+  const record = loginFailures.get(ip);
+  if (record?.lockedUntil > Date.now()) {
+    const minutes = Math.ceil((record.lockedUntil - Date.now()) / 60000);
+    return res.status(429).json({ error: `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.` });
+  }
+
+  if (!safeEqual(String(req.body?.password || ""), appPassword())) {
+    const failures = (record?.lockedUntil > Date.now() ? record.failures : record?.failures || 0) + 1;
+    loginFailures.set(ip, {
+      failures: failures >= LOGIN_MAX_FAILURES ? 0 : failures,
+      lockedUntil: failures >= LOGIN_MAX_FAILURES ? Date.now() + LOGIN_LOCK_MS : 0
+    });
+    return res.status(401).json({ error: "Incorrect password." });
+  }
+
+  loginFailures.delete(ip);
+  const expires = String(Date.now() + SESSION_TTL_MS);
+  setSessionCookie(req, res, `${expires}.${sign(expires)}`, SESSION_TTL_MS);
+  return res.json({ ok: true });
+});
+
+app.post("/api/logout", (req, res) => {
+  setSessionCookie(req, res, "", 0);
+  res.json({ ok: true });
+});
 
 app.get("/api/health", (req, res) => {
   res.json({
@@ -151,7 +257,6 @@ async function saveToSentFolder(mailOptions) {
   }
 }
 
-const brandDir = path.join(__dirname, "assets", "brand");
 
 // Server-side allowlist of mail templates. The client chooses a template by key;
 // the server alone decides the sender and which inline images get attached.
@@ -170,13 +275,18 @@ const MAIL_TEMPLATES = {
   }
 };
 
+// Logos come from lib/brand-images.js (generated) so they are always bundled.
 function templateAttachments(template) {
-  return template.attachments.map((attachment) => ({
-    filename: attachment.filename,
-    path: path.join(brandDir, attachment.filename),
-    cid: attachment.cid,
-    contentDisposition: "inline"
-  }));
+  return template.attachments.map((attachment) => {
+    const image = BRAND_IMAGES[attachment.cid];
+    return {
+      filename: image.filename,
+      content: Buffer.from(image.base64, "base64"),
+      contentType: image.contentType,
+      cid: attachment.cid,
+      contentDisposition: "inline"
+    };
+  });
 }
 
 function normalizeRecipient(recipient) {
@@ -269,11 +379,18 @@ async function sendMailHandler(req, res) {
   }
 }
 
-app.post("/api/send-mails", sendMailHandler);
+app.post("/api/send-mails", requireAuth, sendMailHandler);
 // Kept for backward compatibility with older clients.
-app.post("/api/send-inactive-reminders", sendMailHandler);
+app.post("/api/send-inactive-reminders", requireAuth, sendMailHandler);
 
-app.listen(port, () => {
-  console.log(`PortalAE inactive partner mailer running at http://localhost:${port}`);
-  console.log(`Open http://localhost:${port}/${appPage}`);
-});
+// Vercel imports the app as a function; locally we start a server.
+if (!isVercel) {
+  app.listen(port, () => {
+    console.log(`PortalAE partner mailer running at http://localhost:${port}`);
+    if (!appPassword()) {
+      console.warn("APP_PASSWORD is not set: sign-in and sending are disabled until you add it to .env.");
+    }
+  });
+}
+
+export default app;

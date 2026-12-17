@@ -1449,3 +1449,68 @@ body {
     min-width: 0;
   }
 }
+
+/* Sign-in */
+.login-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--bg);
+}
+
+.login-card {
+  display: grid;
+  gap: 16px;
+  text-align: left;
+  width: min(400px, 100%);
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--card-shadow);
+}
+
+.login-card .brand-mark {
+  width: 48px;
+  height: 48px;
+  font-size: 22px;
+}
+
+.login-card h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 28px;
+}
+
+.login-card > p {
+  margin: -10px 0 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.login-card .btn {
+  width: 100%;
+  min-height: 46px;
+}
+
+.login-error {
+  min-height: 20px;
+  margin-top: -6px;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login-error:empty {
+  display: none;
+}
+
+.appbar-actions .btn.ghost {
+  min-height: 38px;
+  padding: 8px 14px;
+  font-size: 13px;
+}

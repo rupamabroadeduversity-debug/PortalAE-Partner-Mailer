@@ -20,7 +20,7 @@ Pick the mail type in step 1 (**Choose mail type**) before sending:
 
 - The same partner sheet works for both types. `{Partner Name}` is filled from the company column.
 - Sent / failed status is tracked separately for each mail type, so sending MOU reminders does not mark partners as sent for inactivity reminders (and the other way round).
-- MOU logos (AE Global Group, British Council, ICEF) live in `assets/brand/`. They are attached to the mail as inline (CID) images by the server, so they display without the recipient loading remote images.
+- MOU logos (AE Global Group, British Council, ICEF) live in `public/assets/brand/`. The server attaches them as inline (CID) images, so they display without the recipient loading remote images. The server reads them from the generated `lib/brand-images.js`; after changing a logo run `npm run build:brand`.
 
 ## Setup
 
@@ -30,7 +30,7 @@ Pick the mail type in step 1 (**Choose mail type**) before sending:
 npm install
 ```
 
-2. Create `.env` from `.env.example` and add the SMTP settings.
+2. Create `.env` from `.env.example`. Set `APP_PASSWORD` (required: sign-in and sending are disabled without it) and the SMTP settings.
 
 3. Start the app:
 
@@ -38,20 +38,37 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3000` (redirects to the mailer page).
+Open `http://localhost:3000` and sign in with `APP_PASSWORD`.
 
-Only the mailer page, `assets/` and the sample sheet are served publicly. Server code, `node_modules` and `.env` are never served.
+## Project layout
+
+- `public/`: everything the browser loads (page, `assets/`, sample sheet). Nothing else is served.
+- `server.js`: Express API (sign-in, sending). Exported as the default for Vercel; listens on `PORT` locally.
+- `lib/brand-images.js`: generated, embedded MOU logos for mail attachments.
+
+## Security
+
+- Sending requires sign-in. `POST /api/login` checks `APP_PASSWORD` and sets a signed, HttpOnly, SameSite=Strict session cookie (12 hours). Changing `APP_PASSWORD` signs everyone out.
+- Five wrong passwords lock that IP out for 15 minutes (per server instance).
+- The send API only accepts JSON, which, with the SameSite cookie, blocks cross-site form posts.
+
+## Deploying to Vercel
+
+1. In the Vercel project, open **Settings → Environment Variables** and add `APP_PASSWORD`, the SMTP settings (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, optional `MOU_MAIL_FROM`) and `SEND_GAP_MS`.
+2. Redeploy. Vercel serves `public/` from its CDN and runs `server.js` as a function.
+3. Keep `SAVE_TO_SENT=false` unless IMAP is configured.
 
 ## Useful Commands
 
 ```powershell
 npm start
 npm run check
+npm run build:brand   # after changing a logo
 ```
 
 ## API
 
-`POST /api/send-mails`
+`POST /api/send-mails` (requires sign-in)
 
 ```json
 { "template": "inactive" | "mou", "recipients": [{ "company": "", "to": "", "subject": "", "html": "", "text": "" }] }

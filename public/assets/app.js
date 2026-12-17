@@ -888,6 +888,12 @@ async function sendSelectedMail() {
       state.sendController = null;
       const result = await response.json().catch(() => ({}));
 
+      if (response.status === 401) {
+        const authError = new Error("Your session has expired. Sign in, then send again.");
+        authError.authRequired = true;
+        throw authError;
+      }
+
       if (!response.ok || !result.ok) {
         setDeliveryStatus(partner.id, "failed");
         throw new Error(result.error || `Email could not be sent to ${recipient.company}.`);
@@ -933,10 +939,17 @@ async function sendSelectedMail() {
       }
       queue.slice(failedIndex + 1).forEach((partner) => setDeliveryStatus(partner.id, "stopped"));
 
-      const message = error.message === "Failed to fetch"
-        ? "Backend connection failed. Keep npm start running, then try again."
-        : `${error.message} Check SMTP settings in .env.`;
-      setStatus(message, "error");
+      if (error.authRequired) {
+        // Nothing was sent for this partner, so it is "stopped", not "failed".
+        if (failedPartner) setDeliveryStatus(failedPartner.id, "stopped");
+        setStatus(error.message, "error");
+        showLogin(true);
+      } else {
+        const message = error.message === "Failed to fetch"
+          ? "Could not reach the server. Check your connection and try again."
+          : error.message;
+        setStatus(message, "error");
+      }
     }
   } finally {
     state.stopRequested = false;
@@ -1019,7 +1032,85 @@ function initTemplate() {
   state.delivery = state.deliveryByTemplate[currentTemplateKey()];
 }
 
+/* ---------- Sign-in ---------- */
+const authEls = {
+  screen: document.getElementById("loginScreen"),
+  shell: document.getElementById("appShell"),
+  form: document.getElementById("loginForm"),
+  password: document.getElementById("loginPassword"),
+  error: document.getElementById("loginError"),
+  button: document.getElementById("loginBtn"),
+  logout: document.getElementById("logoutBtn")
+};
+
+function showLogin(visible, message = "") {
+  authEls.screen.classList.toggle("hidden", !visible);
+  authEls.shell.toggleAttribute("inert", visible);
+  authEls.error.textContent = message;
+  if (visible) {
+    authEls.password.value = "";
+    authEls.password.focus();
+  }
+}
+
+async function checkSession() {
+  try {
+    const response = await fetch("/api/session", { cache: "no-store" });
+    const session = await response.json();
+    if (!session.configured) {
+      showLogin(true, "Sign-in is not set up yet. Ask the administrator to set APP_PASSWORD on the server.");
+      authEls.button.disabled = true;
+      return;
+    }
+    showLogin(!session.authenticated);
+  } catch {
+    showLogin(true, "Could not reach the server. Refresh to try again.");
+  }
+}
+
+authEls.form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const password = authEls.password.value;
+  if (!password) {
+    authEls.error.textContent = "Enter the password.";
+    return;
+  }
+
+  authEls.button.disabled = true;
+  authEls.button.textContent = "Signing in...";
+  try {
+    const response = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      authEls.error.textContent = result.error || "Sign-in failed.";
+      authEls.password.select();
+      return;
+    }
+    showLogin(false);
+    setStatus("Signed in.");
+  } catch {
+    authEls.error.textContent = "Could not reach the server. Try again.";
+  } finally {
+    authEls.button.disabled = false;
+    authEls.button.textContent = "Sign in";
+  }
+});
+
+authEls.logout.addEventListener("click", async () => {
+  if (state.isSending) {
+    setStatus("Stop sending before signing out.", "error");
+    return;
+  }
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  showLogin(true);
+});
+
 initTheme();
 initTemplate();
 loadSendConfig();
 render();
+checkSession();

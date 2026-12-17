@@ -5,12 +5,16 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check assets/app.js"
+    "check": "node --check server.js && node --check public/assets/app.js && node --check lib/brand-images.js",
+    "build:brand": "node tools/build-brand-images.mjs"
   },
   "dependencies": {
     "dotenv": "^17.2.1",
     "express": "^5.1.0",
     "imapflow": "^1.5.0",
     "nodemailer": "^9.0.3"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

@@ -8,6 +8,21 @@
 <script src="assets/app.js" defer></script>
 </head>
 <body>
+<div class="login-screen hidden" id="loginScreen">
+  <form class="login-card" id="loginForm" novalidate>
+    <span class="brand-mark" aria-hidden="true">P</span>
+    <h1>PortalAE Partner Mailer</h1>
+    <p>Sign in to send partner reminders.</p>
+    <div class="field">
+      <label for="loginPassword">Password</label>
+      <input id="loginPassword" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="login-error" id="loginError" role="alert"></div>
+    <button class="btn" id="loginBtn" type="submit">Sign in</button>
+  </form>
+</div>
+
+<div class="app-shell" id="appShell">
 <header class="appbar">
   <div class="appbar-inner">
     <div class="brand">
@@ -23,6 +38,7 @@
         <span class="theme-toggle-track"><span class="theme-toggle-thumb"></span></span>
         <span id="themeLabel">Light</span>
       </button>
+      <button class="btn ghost" id="logoutBtn" type="button">Sign out</button>
     </div>
   </div>
 </header>
@@ -149,5 +165,6 @@
     <p class="sr-only" id="sendPaceNote">Selected mails are sent one by one with a safe delay.</p>
   </section>
 </main>
+</div>
 </body>
 </html>
