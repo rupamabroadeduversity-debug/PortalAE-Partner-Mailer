@@ -1239,7 +1239,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: calc(100vh - var(--appbar-h) - 48px);
+  height: calc(100vh / var(--ui-scale) - var(--appbar-h) - 48px);
   min-height: 440px;
   padding: 16px;
 }
@@ -1513,4 +1513,24 @@ body {
   min-height: 38px;
   padding: 8px 14px;
   font-size: 13px;
+}
+
+/* Interface scale
+ * The UI is designed at a compact 80% on desktop/laptop screens (what the
+ * team preferred over full size). CSS zoom scales layout, text and the email
+ * preview together. Viewport units are not scaled by zoom, so full-height
+ * rules divide by --ui-scale. Phones and small tablets keep full size.
+ */
+:root {
+  --ui-scale: 1;
+}
+
+@media (min-width: 900px) {
+  :root {
+    --ui-scale: 0.8;
+  }
+
+  html {
+    zoom: var(--ui-scale);
+  }
 }
